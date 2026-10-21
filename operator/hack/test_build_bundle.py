@@ -1,4 +1,5 @@
 import argparse
+import base64
 from datetime import date
 import json
 from pathlib import Path
@@ -37,6 +38,7 @@ class BundleTests(unittest.TestCase):
             bundle_image="example.invalid/bundle:dev", images=ROOT / "config/development-images.json",
             output=Path(self.temp.name) / "bundle", release=False, openshift_versions=None,
             created_at=date.today().isoformat(), support="Hammerspace", channel="alpha",
+            icon=ROOT / "config/icon.svg", replaces=None,
             valid_subscription="A valid Hammerspace software subscription is required.")
 
     def test_inventory_matches_deployed_images_and_permissions(self):
@@ -128,6 +130,24 @@ class BundleTests(unittest.TestCase):
         catalog = [json.loads(line) for line in (self.args.output / "catalog.json").read_text().splitlines()]
         self.assertEqual(catalog[0]["defaultChannel"], "stable")
         self.assertEqual(catalog[1]["name"], "stable")
+
+    def test_icon_is_embedded_for_operatorhub(self):
+        generate(self.args)
+        csv = yaml.safe_load((self.args.output / "manifests/hammerspace-csi-operator.clusterserviceversion.yaml").read_text())
+        [icon] = csv["spec"]["icon"]
+        self.assertEqual(icon["mediatype"], "image/svg+xml")
+        self.assertEqual(base64.b64decode(icon["base64data"]), (ROOT / "config/icon.svg").read_bytes())
+        self.assertNotIn("replaces", csv["spec"])
+
+    def test_replaces_sets_upgrade_path(self):
+        self.args.version = "0.1.2"
+        self.args.replaces = "hammerspace-csi-operator.v0.1.1"
+        generate(self.args)
+        csv = yaml.safe_load((self.args.output / "manifests/hammerspace-csi-operator.clusterserviceversion.yaml").read_text())
+        self.assertEqual(csv["spec"]["replaces"], "hammerspace-csi-operator.v0.1.1")
+        self.args.replaces = "hammerspace-csi-operator.v0.1.2"
+        with self.assertRaises(ValueError):
+            generate(self.args)
 
 if __name__ == "__main__":
     unittest.main()
