@@ -264,7 +264,7 @@ func (d *CSIDriver) publishFileBackedVolume(ctx context.Context, backingShareNam
 	defer unlock()
 
 	log.Debug("Received publish file-backed volume request")
-	mounted, err := common.SafeIsMountPoint(targetPath)
+	mounted, err := isMountPoint(targetPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// A missing kubelet target is expected on the first publish. Create it
@@ -388,9 +388,20 @@ func (d *CSIDriver) publishFileBackedVolume(ctx context.Context, backingShareNam
 		}
 	}
 
+	if fsType == "" {
+		return nil
+	}
+	unmounted, err := verifyPublishedFilesystemMode(targetPath, filePath, readOnly, mounted)
+	if err != nil {
+		if unmounted {
+			d.UnmountBackingShareIfUnused(ctx, backingShareName)
+		}
+		return err
+	}
+
 	// Writable publish retains an idempotent repair path for older volumes or
 	// provisioning attempts interrupted before filesystem reconciliation.
-	if fsType != "" && !readOnly {
+	if !readOnly {
 		if err := reconcilePublishedFilesystem(ctx, targetPath, filePath, fsType, !mounted); err != nil {
 			d.UnmountBackingShareIfUnused(ctx, backingShareName)
 			return err
