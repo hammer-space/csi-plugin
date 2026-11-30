@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [1.4.1]
+### Fixed
+- `NodePublishVolume` reported success for a file-backed ext4/xfs volume that the kernel had mounted read-only, so a writable workload started and every write failed with `EROFS`. `mount` falls back to a read-only loop device and superblock when the backing file cannot be opened for writing, and still exits 0. The driver now checks the per-mount and superblock access modes in mountinfo before returning success or growing the filesystem. A writable publish needs both writable; a read-only publish needs the mount itself read-only. A fresh mismatch returns `INTERNAL` and is unmounted, but only after its loop device is confirmed to belong to the requested backing file. An already-published target with incompatible access returns `ALREADY_EXISTS` and stays mounted. Patch contributed with the bug report.
+- Raw block volumes had the same failure: `losetup` silently attaches read-only when the backing file is not writable, and an existing loop device was reused for any publish regardless of its mode, so a writable pod could get a read-only device and a `readonly` pod a writable one (a read-only bind of a device node does not block writes). The driver now checks the loop device's kernel access mode. A fresh device in the wrong mode is detached and the publish fails with `INTERNAL`; an existing device in the wrong mode that another pod on the node still uses fails with `FAILED_PRECONDITION`; an unused leftover in the wrong mode is replaced. A repeat publish of a block target in the wrong mode returns `ALREADY_EXISTS`.
+- Unpublishing one pod's raw block volume detached the loop device that other pods on the same node were still using for that volume, so their device disappeared the next time it was reopened (for example on a KubeVirt VM restart). The loop device is now detached only when no other publish target on the node is bound to it. A failed publish bind likewise no longer detaches a device it reused.
+
+### Changed
+- Operator 0.1.2 deploys driver v1.4.1 and its bundle carries the Hammerspace OperatorHub icon and upgrades from `hammerspace-csi-operator.v0.1.1`.
+
 ## [1.4.0]
 ### Added
 - Storage capacity tracking. The CSIDriver now sets `storageCapacity: true` and the provisioner runs with `--enable-capacity --capacity-ownerref-level=1`, publishing a `CSIStorageCapacity` object per StorageClass so the scheduler places `WaitForFirstConsumer` pods against reported free space. Requires the new `csistoragecapacities`, `csinodes` and `statefulsets` grants on the provisioner ClusterRole. Capacity is reported per StorageClass and does not vary by topology segment, so every segment sees the same cluster figure.

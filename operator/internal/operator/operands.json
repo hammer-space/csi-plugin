@@ -275,7 +275,7 @@
                   }
                 }
               ],
-              "image": "hammerspaceinc/csi-plugin:v1.4.0",
+              "image": "hammerspaceinc/csi-plugin:v1.4.1",
               "imagePullPolicy": "IfNotPresent",
               "livenessProbe": {
                 "httpGet": {
@@ -806,7 +806,7 @@
                   }
                 }
               ],
-              "image": "hammerspaceinc/csi-plugin:v1.4.0",
+              "image": "hammerspaceinc/csi-plugin:v1.4.1",
               "imagePullPolicy": "IfNotPresent",
               "livenessProbe": {
                 "httpGet": {

@@ -188,8 +188,8 @@ With Python 3 and PyYAML, supply the image references you built:
 
 ```sh
 python3 hack/build_bundle.py \
-  --operator-image YOUR_REGISTRY/hammerspace-csi-operator:0.1.1 \
-  --bundle-image YOUR_REGISTRY/hammerspace-csi-operator-bundle:0.1.1
+  --operator-image YOUR_REGISTRY/hammerspace-csi-operator:0.1.2 \
+  --bundle-image YOUR_REGISTRY/hammerspace-csi-operator-bundle:0.1.2
 ```
 
 This creates ignored `bundle/` containing the CSV, CRD, annotations, bundle
@@ -209,7 +209,11 @@ upstream sidecars are allowed as generator inputs; Red Hat payload sidecars can
 be selected instead when appropriate for the target release. See
 [`config/certified-images.example.json`](config/certified-images.example.json)
 and [`../docs/redhat-certification.md`](../docs/redhat-certification.md).
-That switch validates inputs; it does not certify them. `--channel` selects the OLM channel and CSV maturity (`alpha` by default; use
+That switch validates inputs; it does not certify them. `--icon` sets the OperatorHub logo (default `config/icon.svg`: the Hammerspace mark
+on a white rounded square, readable in light and dark console themes).
+`--replaces <previous CSV>` adds the upgrade path from the last released bundle,
+for example `--replaces hammerspace-csi-operator.v0.1.1`.
+`--channel` selects the OLM channel and CSV maturity (`alpha` by default; use
 `stable` for releases). The generated catalog has no upgrade edge until an
 upgrade path is tested.
 

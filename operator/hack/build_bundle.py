@@ -4,6 +4,7 @@
 Requires PyYAML. This creates local files only; it never publishes images.
 """
 import argparse
+import base64
 import copy
 from datetime import date
 import json
@@ -14,6 +15,17 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 KEYS = {"driver", "provisioner", "attacher", "snapshotter", "resizer", "registrar", "livenessprobe"}
+
+
+ICON_MEDIA_TYPES = {".svg": "image/svg+xml", ".png": "image/png"}
+
+
+def icon(path):
+    """OperatorHub shows this as the operator's tile logo."""
+    media_type = ICON_MEDIA_TYPES.get(path.suffix.lower())
+    if media_type is None:
+        raise ValueError(f"icon must be one of {sorted(ICON_MEDIA_TYPES)}")
+    return {"base64data": base64.b64encode(path.read_bytes()).decode(), "mediatype": media_type}
 
 
 def generate(args):
@@ -75,6 +87,7 @@ def generate(args):
             "description": "Manages Hammerspace CSI workloads for NFS, raw block, and ext4/xfs file-backed volumes. Install in hammerspace-csi (suggested); the driver is deployed into the Operator's namespace. Requires an existing credentials Secret and Linux nodes with NFS and loop-device support."
             + ("" if args.release else " Development packaging; certification is a separate release gate."),
             "version": args.version, "maturity": args.channel, "provider": {"name": "Hammerspace"},
+            "icon": [icon(args.icon)],
             "minKubeVersion": "1.29.0",
             "installModes": [{"type": mode, "supported": mode == "OwnNamespace"} for mode in ["OwnNamespace", "SingleNamespace", "MultiNamespace", "AllNamespaces"]],
             "customresourcedefinitions": {"owned": [{"name": "hammerspacecsidrivers.storage.hammerspace.com", "version": "v1alpha1", "kind": "HammerspaceCSIDriver", "displayName": "Hammerspace CSI Driver", "description": "Singleton configuration for the Hammerspace CSI installation"}]},
@@ -86,6 +99,10 @@ def generate(args):
             "relatedImages": [{"name": "operator", "image": args.operator_image}] + [{"name": k, "image": v} for k, v in sorted(images.items())],
         },
     }
+    if args.replaces:
+        if not args.replaces.startswith("hammerspace-csi-operator.v") or args.replaces == name:
+            raise ValueError("replaces must name an earlier hammerspace-csi-operator CSV")
+        csv["spec"]["replaces"] = args.replaces
     out = args.output
     (out / "manifests").mkdir(parents=True, exist_ok=True)
     (out / "metadata").mkdir(exist_ok=True)
@@ -130,6 +147,9 @@ def main():
         "--valid-subscription",
         default="A valid Hammerspace software subscription is required.",
     )
+    parser.add_argument("--icon", type=Path, default=ROOT / "config/icon.svg",
+                        help="OperatorHub logo (SVG or PNG)")
+    parser.add_argument("--replaces", help="CSV this release upgrades from, e.g. hammerspace-csi-operator.v0.1.1")
     parser.add_argument("--channel", default="alpha", choices=["alpha", "stable"],
                         help="OLM channel, also used as the CSV maturity")
     parser.add_argument("--release", action="store_true", help="require digest pins and explicit OpenShift range; does not imply certification")

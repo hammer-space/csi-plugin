@@ -30,6 +30,13 @@ var (
 	isMountPoint          = common.SafeIsMountPoint
 	getNFSExports         = common.GetNFSExports
 	stageNFS              = (*CSIDriver).stageNFSVolume
+	attachLoopDevice      = AttachLoopDeviceWithRetry
+	attachNewLoopDevice   = AttachNewLoopDevice
+	cleanupLoopDevice     = CleanupLoopDevice
+	blockDeviceReadOnly   = common.BlockDeviceReadOnly
+	blockDeviceNumber     = common.BlockDeviceNumber
+	ensureBackingShare    = (*CSIDriver).EnsureBackingShareMounted
+	releaseBackingShare   = (*CSIDriver).UnmountBackingShareIfUnused
 )
 
 // growFilesystemPrivatelyIfNeeded gives the driver a private writable
@@ -264,7 +271,7 @@ func (d *CSIDriver) publishFileBackedVolume(ctx context.Context, backingShareNam
 	defer unlock()
 
 	log.Debug("Received publish file-backed volume request")
-	mounted, err := common.SafeIsMountPoint(targetPath)
+	mounted, err := isMountPoint(targetPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// A missing kubelet target is expected on the first publish. Create it
@@ -325,6 +332,11 @@ func (d *CSIDriver) publishFileBackedVolume(ctx context.Context, backingShareNam
 
 	if mounted {
 		log.Debugf("Volume already published at %s", targetPath)
+		if fsType == "" {
+			if err := verifyPublishedBlockMode(targetPath, readOnly); err != nil {
+				return err
+			}
+		}
 	} else {
 		hsVolume := &common.HSVolume{
 			FQDN:       fqdn,
@@ -339,7 +351,7 @@ func (d *CSIDriver) publishFileBackedVolume(ctx context.Context, backingShareNam
 		}).Info("Publish file backed volume.")
 
 		// Ensure the backing share is mounted
-		if err := d.EnsureBackingShareMounted(ctx, backingShareName, hsVolume); err != nil {
+		if err := ensureBackingShare(d, ctx, backingShareName, hsVolume); err != nil {
 			return err
 		}
 
@@ -347,19 +359,20 @@ func (d *CSIDriver) publishFileBackedVolume(ctx context.Context, backingShareNam
 		log.Infof("Mounting file-backed volume at %s", targetPath)
 
 		if fsType == "" {
-			deviceStr, err := AttachLoopDeviceWithRetry(filePath, readOnly)
+			deviceStr, attached, err := d.attachBlockLoopDevice(ctx, filePath, targetPath, readOnly)
 			if err != nil {
-				log.Errorf("failed to attach loop device: %v", err)
-				CleanupLoopDevice(ctx, deviceStr)
-				d.UnmountBackingShareIfUnused(ctx, backingShareName)
-				return status.Errorf(codes.Internal, common.LoopDeviceAttachFailed, deviceStr, filePath)
+				releaseBackingShare(d, ctx, backingShareName)
+				return err
 			}
 			log.Infof("File %s attached to %s", filePath, deviceStr)
 
-			if err := common.BindMountDevice(deviceStr, targetPath); err != nil {
+			if err := bindMountDevice(deviceStr, targetPath); err != nil {
 				log.Errorf("bind mount failed for %s: %v", deviceStr, err)
-				CleanupLoopDevice(ctx, deviceStr)
-				d.UnmountBackingShareIfUnused(ctx, backingShareName)
+				// A reused device may still back another pod's publish.
+				if attached {
+					cleanupLoopDevice(ctx, deviceStr)
+				}
+				releaseBackingShare(d, ctx, backingShareName)
 				return err
 			}
 		} else {
@@ -388,9 +401,20 @@ func (d *CSIDriver) publishFileBackedVolume(ctx context.Context, backingShareNam
 		}
 	}
 
+	if fsType == "" {
+		return nil
+	}
+	unmounted, err := verifyPublishedFilesystemMode(targetPath, filePath, readOnly, mounted)
+	if err != nil {
+		if unmounted {
+			d.UnmountBackingShareIfUnused(ctx, backingShareName)
+		}
+		return err
+	}
+
 	// Writable publish retains an idempotent repair path for older volumes or
 	// provisioning attempts interrupted before filesystem reconciliation.
-	if fsType != "" && !readOnly {
+	if !readOnly {
 		if err := reconcilePublishedFilesystem(ctx, targetPath, filePath, fsType, !mounted); err != nil {
 			d.UnmountBackingShareIfUnused(ctx, backingShareName)
 			return err
@@ -424,6 +448,124 @@ func reconcilePublishedFilesystem(ctx context.Context, targetPath, filePath, fsT
 		log.Errorf("failed to unmount %s after reconcile failure: %v", targetPath, unmountErr)
 	}
 	return status.Errorf(codes.Internal, "failed to reconcile filesystem size: %v", err)
+}
+
+// attachBlockLoopDevice attaches filePath to a loop device in the requested
+// access mode, reusing an existing attachment only when its mode matches.
+// attached reports whether the returned device was attached by this call.
+//
+// The loop device carries the access mode for a raw block volume: a read-only
+// bind of a device node does not stop writes to the device. So a writable
+// publish needs a writable device and a read-only publish a read-only one.
+// losetup silently attaches read-only when the backing file cannot be opened
+// for writing, so the result is checked rather than assumed.
+func (d *CSIDriver) attachBlockLoopDevice(ctx context.Context, filePath, targetPath string, readOnly bool) (device string, attached bool, err error) {
+	device, attached, err = attachLoopDevice(filePath, readOnly)
+	if err != nil {
+		log.Errorf("failed to attach loop device: %v", err)
+		cleanupLoopDevice(ctx, device)
+		return "", false, status.Errorf(codes.Internal, common.LoopDeviceAttachFailed, device, filePath)
+	}
+	ro, err := blockDeviceReadOnly(device)
+	if err != nil {
+		if attached {
+			cleanupLoopDevice(ctx, device)
+		}
+		return "", false, status.Errorf(codes.Internal, "verify access mode of loop device %s: %v", device, err)
+	}
+	if ro == readOnly {
+		return device, attached, nil
+	}
+
+	if attached {
+		cleanupLoopDevice(ctx, device)
+		return "", false, status.Errorf(codes.Internal,
+			"loop device %s for %s attached %s, but the publish requested %s; the backing file may not be writable",
+			device, filePath, accessModeName(ro), accessModeName(readOnly))
+	}
+	inUse, err := blockDeviceUsedByOtherTargets(device, targetPath)
+	if err != nil {
+		return "", false, status.Errorf(codes.Internal, "check other publishes of loop device %s: %v", device, err)
+	}
+	if inUse {
+		return "", false, status.Errorf(codes.FailedPrecondition,
+			"%s is already published %s on this node through %s; it cannot also be published %s here",
+			filePath, accessModeName(ro), device, accessModeName(readOnly))
+	}
+	// Nothing on this node publishes the existing attachment, so it is a
+	// leftover from an interrupted publish. Replace it with one in the
+	// requested mode. Attach a new device rather than looking for an existing
+	// one, which could find the old device while its detach is still pending.
+	log.Warnf("replacing unused %s loop device %s for %s with a %s one", accessModeName(ro), device, filePath, accessModeName(readOnly))
+	cleanupLoopDevice(ctx, device)
+	device, err = attachNewLoopDevice(filePath, readOnly)
+	if err != nil {
+		return "", false, status.Errorf(codes.Internal, common.LoopDeviceAttachFailed, device, filePath)
+	}
+	if ro, err = blockDeviceReadOnly(device); err != nil || ro != readOnly {
+		cleanupLoopDevice(ctx, device)
+		return "", false, status.Errorf(codes.Internal,
+			"could not attach %s %s (device %s, read-only=%v, err %v)",
+			filePath, accessModeName(readOnly), device, ro, err)
+	}
+	return device, true, nil
+}
+
+// verifyPublishedBlockMode checks an existing block publish target against a
+// repeat publish. An incompatible target stays published: a pod may be using it.
+func verifyPublishedBlockMode(targetPath string, readOnly bool) error {
+	ro, err := blockDeviceReadOnly(targetPath)
+	if err != nil {
+		return status.Errorf(codes.Internal, "verify access mode of %s: %v", targetPath, err)
+	}
+	if ro != readOnly {
+		return status.Errorf(codes.AlreadyExists, "volume already published %s at %s; requested %s",
+			accessModeName(ro), targetPath, accessModeName(readOnly))
+	}
+	return nil
+}
+
+func accessModeName(readOnly bool) string {
+	if readOnly {
+		return "read-only"
+	}
+	return "writable"
+}
+
+// blockDeviceUsedByOtherTargets reports whether a block publish target other
+// than targetPath is a bind of device. Kubelet gives each pod its own block
+// publish target, and all of a volume's targets on a node share one directory
+// (.../volumeDevices/publish/<pv>/<pod-uid>), so another pod using the same
+// volume on this node shows up as a sibling bound to the same device.
+//
+// Only device nodes are stat'ed, never a filesystem, so this cannot hang. If
+// the targets are laid out differently, nothing is found and callers behave
+// as they did before this check existed.
+func blockDeviceUsedByOtherTargets(device, targetPath string) (bool, error) {
+	want, err := blockDeviceNumber(device)
+	if err != nil {
+		return false, err
+	}
+	targetPath = filepath.Clean(targetPath)
+	entries, err := os.ReadDir(filepath.Dir(targetPath))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, entry := range entries {
+		sibling := filepath.Join(filepath.Dir(targetPath), entry.Name())
+		if sibling == targetPath {
+			continue
+		}
+		// Unbound placeholders are regular files and are skipped.
+		if got, err := blockDeviceNumber(sibling); err == nil && got == want {
+			log.Infof("loop device %s is still published at %s", device, sibling)
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // NodeUnpublishVolume
@@ -466,6 +608,15 @@ func (d *CSIDriver) unpublishFileBackedVolume(ctx context.Context, volumePath, t
 		return status.Error(codes.Internal, err.Error())
 	}
 
+	// Pods on one node publishing the same block volume share its loop
+	// device. Detaching it here would pull the device out from under them.
+	if inUse, err := blockDeviceUsedByOtherTargets(lodevice, targetPath); err != nil {
+		log.Warnf("could not check other publishes of %s, detaching it: %v", lodevice, err)
+	} else if inUse {
+		log.Infof("not detaching %s: another publish on this node still uses it", lodevice)
+		return nil
+	}
+
 	// detach from loopback device
 	log.Infof("detaching loop device, %s", lodevice)
 	output, err = common.ExecCommand("losetup", "-d", lodevice)
@@ -475,7 +626,7 @@ func (d *CSIDriver) unpublishFileBackedVolume(ctx context.Context, volumePath, t
 	}
 
 	// Unmount backing share if appropriate
-	unmounted, err := d.UnmountBackingShareIfUnused(ctx, backingShareName)
+	unmounted, err := releaseBackingShare(d, ctx, backingShareName)
 	if unmounted {
 		log.Infof("unmounted backing share, %s", backingShareName)
 	}

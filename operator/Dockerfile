@@ -10,7 +10,7 @@ RUN go run ./cmd/generate-operands
 RUN CGO_ENABLED=0 go build -trimpath -o /tmp/manager ./cmd
 
 FROM registry.access.redhat.com/ubi9/ubi-micro:9.8@sha256:ff30602252a3e92706585c7c34cd3c74028eaac4ab815e6b19f8b27562bdd7e3
-ARG VERSION=0.1.1
+ARG VERSION=0.1.2
 ARG RELEASE=1
 LABEL name="hammerspace-csi-operator" \
       maintainer="Hammerspace" \
