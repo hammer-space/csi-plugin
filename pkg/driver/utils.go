@@ -102,8 +102,11 @@ func AttachLoopDevice(filePath string, readOnly bool) (string, error) {
 	return deviceStr, nil
 }
 
-// AttachLoopDeviceWithRetry binds a loop device to a filePath with retry support for EBUSY
-func AttachLoopDeviceWithRetry(filePath string, readOnly bool) (string, error) {
+// AttachLoopDeviceWithRetry binds a loop device to a filePath with retry support for EBUSY.
+// attached reports whether this call attached the device. When it is false
+// the device was already attached, possibly for another publish on this node,
+// so the caller must not detach it.
+func AttachLoopDeviceWithRetry(filePath string, readOnly bool) (device string, attached bool, err error) {
 	log.Debugf("Recived request to AttachLoopDeviceWithRetry for filepath %s", filePath)
 	// Step 1: Check if already attached
 	output, err := common.ExecCommand("losetup", "-j", filePath)
@@ -113,10 +116,19 @@ func AttachLoopDeviceWithRetry(filePath string, readOnly bool) (string, error) {
 		if len(fields) > 0 {
 			device := strings.TrimSpace(fields[0])
 			log.Infof("Backing file %s already attached to loop device %s", filePath, device)
-			return device, nil
+			return device, false, nil
 		}
 	}
 
+	device, err = AttachNewLoopDevice(filePath, readOnly)
+	return device, err == nil, err
+}
+
+// AttachNewLoopDevice attaches filePath to a new loop device, even if it is
+// already attached elsewhere. A detach of a device that is still open (udev
+// probes new loop devices, for example) only takes effect on last close, so
+// a just-detached device can still be listed for the file for a moment.
+func AttachNewLoopDevice(filePath string, readOnly bool) (string, error) {
 	// 3. Create loop device if missing
 	deviceStr, err := GetFreeLoopDevice()
 	if err != nil {
