@@ -32,7 +32,7 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: RELATED_IMAGE_DRIVER
-          value: hammerspaceinc/csi-plugin:v1.4.0
+          value: hammerspaceinc/csi-plugin:v1.4.1
         - name: RELATED_IMAGE_PROVISIONER
           value: registry.k8s.io/sig-storage/csi-provisioner:v3.6.0
         - name: RELATED_IMAGE_ATTACHER

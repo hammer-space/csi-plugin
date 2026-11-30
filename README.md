@@ -19,7 +19,7 @@ OpenShift Version | Architecture | Status | Installation
 ----------------- | ------------ | ------ | ------------
 4.22 and later | x86_64 | Supported. Validated on OpenShift 4.22.13. | Hammerspace CSI Operator, a Red Hat certified operator. See [operator/README.md](operator/README.md).
 
-The Operator deploys Red Hat certified images: driver `registry.connect.redhat.com/hammerspaceinc/csi-plugin:v1.4.0` and Operator `registry.connect.redhat.com/hammerspaceinc/csi-operator:v0.1.1`.
+The Operator deploys Red Hat certified images: driver `registry.connect.redhat.com/hammerspaceinc/csi-plugin:v1.4.1` and Operator `registry.connect.redhat.com/hammerspaceinc/csi-operator:v0.1.2`.
  
 #### Supported Capabilities
 Controller service
